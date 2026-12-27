@@ -76,8 +76,8 @@ jobs:
       - name: Extract rootfs tarball
         run: |
           set -euo pipefail
-          mkdir -p /tmp/omarchy-root
-          tar --numeric-owner --xattrs --acls -I zstd -xf \
+          sudo mkdir -p /tmp/omarchy-root
+          sudo tar --numeric-owner --xattrs --acls -I zstd -xf \
             src-artifacts/rootfs/gnome-rootfs/ArchLinux-aarch64-elish-gnome-rootfs.tar.zst \
             -C /tmp/omarchy-root
           rm -rf src-artifacts
