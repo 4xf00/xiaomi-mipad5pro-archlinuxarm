@@ -1,0 +1,253 @@
+# =============================================================================
+# build-omarchy-image.yml - Build a clean Arch Linux ARM + Omarchy + Folio
+#                           flashable F2FS image for Xiaomi Pad 5 Pro (elish)
+#
+#   Reuses the verified boot/rootfs artifacts from a prior build-full-image run
+#   (default: 51982879265) so kernel/U-Boot/local elish packages are NOT rebuilt.
+#   Inside a native ARM64 runner (ubuntu-24.04-arm), it strips GNOME/GDM/ibus,
+#   installs Omarchy v4.6.3 + Hyprland + Quickshell + SDDM + fcitx5 + Folio,
+#   applies all verified fixes from 4xf00/elish-omarchy, and outputs a clean
+#   flashable F2FS image + SHA256SUMS.
+# =============================================================================
+name: build-omarchy-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "build-full-image run ID to reuse boot & rootfs artifacts from"
+        required: false
+        default: "51982879265"
+        type: string
+      output_date:
+        description: "output/<YYYYMMDD> folder from source_run_id"
+        required: false
+        default: "20261226"
+        type: string
+      omarchy_ref:
+        description: "basecamp/omarchy git tag or branch"
+        required: false
+        default: "v4.6.3"
+        type: string
+      f2fs_size:
+        description: "F2FS root image size in bytes (default 8 GiB; expands on first boot)"
+        required: false
+        default: "8589934592"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build-omarchy-rootfs:
+    name: Build clean Omarchy + Folio F2FS image (elish)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift || true
+          df -h /
+
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            zstd tar f2fs-tools e2fsprogs util-linux git curl ca-certificates jq
+
+      - name: Download source boot & rootfs artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          OUTPUT_DATE: ${{ inputs.output_date }}
+        run: |
+          set -euo pipefail
+          mkdir -p "src-artifacts"
+          gh run download "$SOURCE_RUN_ID" -R "${{ github.repository }}" \
+            -n "elish-flashable-boot-$OUTPUT_DATE" -D "src-artifacts"
+          gh run download "$SOURCE_RUN_ID" -R "${{ github.repository }}" \
+            -n "elish-flashable-rootfs-$OUTPUT_DATE" -D "src-artifacts"
+          ls -lh src-artifacts/boot src-artifacts/gnome-rootfs
+
+      - name: Extract rootfs tarball
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/omarchy-root
+          tar --numeric-owner --xattrs --acls -I zstd -xf \
+            src-artifacts/gnome-rootfs/ArchLinux-aarch64-elish-gnome-rootfs.tar.zst \
+            -C /tmp/omarchy-root
+          rm -f src-artifacts/gnome-rootfs/ArchLinux-aarch64-elish-gnome-rootfs.tar.zst \
+                src-artifacts/gnome-rootfs/linux-rootfs-f2fs.img.zst
+          df -h /
+
+      - name: Fetch Omarchy, Folio, and elish-omarchy configs
+        env:
+          OMARCHY_REF: ${{ inputs.omarchy_ref }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b "$OMARCHY_REF" https://github.com/basecamp/omarchy.git /tmp/omarchy-src
+          rm -rf /tmp/omarchy-src/.git
+          git clone --depth 1 https://github.com/omacom/folio.git /tmp/folio-src
+          git clone --depth 1 https://github.com/4xf00/elish-omarchy.git /tmp/elish-omarchy
+
+      - name: Transform rootfs to clean Omarchy + Folio inside chroot
+        run: |
+          set -euo pipefail
+          R=/tmp/omarchy-root
+          sudo cp /etc/resolv.conf "$R/etc/resolv.conf"
+          sudo mount -t proc /proc "$R/proc"
+          sudo mount --rbind /sys "$R/sys"
+          sudo mount --make-rslave "$R/sys"
+          sudo mount --rbind /dev "$R/dev"
+          sudo mount --make-rslave "$R/dev"
+          sudo mount -t tmpfs tmpfs "$R/run"
+          sudo mkdir -p "$R/tmp/build-folio"
+          sudo cp -a /tmp/folio-src/. "$R/tmp/build-folio/"
+
+          cleanup() {
+            sudo umount -l "$R/run" "$R/dev" "$R/sys" "$R/proc" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          sudo chroot "$R" /usr/bin/bash -euxo pipefail -c '
+            # 1. Sync drzee repositories (NEVER install archlinuxarm-keyring)
+            pacman -Sy --noconfirm
+
+            # 2. Remove GNOME / GDM / ibus / Nautilus bloat (keep shared libs & keyring)
+            for p in baobab decibels gnome-backgrounds gnome-calculator gnome-calendar \
+                     gnome-characters gnome-clocks gnome-connections gnome-console \
+                     gnome-contacts gnome-font-viewer gnome-logs gnome-maps \
+                     gnome-remote-desktop gnome-software gnome-system-monitor \
+                     gnome-text-editor gnome-weather loupe papers showtime \
+                     simple-scan snapshot gdm gnome-shell mutter ibus \
+                     gnome-session gnome-control-center gnome-settings-daemon \
+                     gnome-app-list gnome-online-accounts gnome-color-manager \
+                     gnome-bluetooth-3.0 gnome-keybindings xdg-desktop-portal-gnome \
+                     nautilus; do
+              if pacman -Qi "$p" >/dev/null 2>&1; then
+                pacman -Rns --noconfirm "$p" || true
+              fi
+            done
+
+            # 3. Install SDDM, Omarchy core, Chinese IME, and desktop apps
+            pacman -S --needed --noconfirm \
+              sddm qt5-declarative qt5-quickcontrols2 xorg-xrandr \
+              hyprland quickshell foot ghostty chromium neovim evince xournalpp lazygit \
+              hyprpicker hyprsunset uwsm gum fzf ripgrep fd bat eza zoxide starship btop fastfetch \
+              ttf-jetbrains-mono-nerd noto-fonts-cjk noto-fonts-emoji woff2-font-awesome \
+              fcitx5 fcitx5-chinese-addons fcitx5-gtk fcitx5-qt \
+              wl-clipboard grim slurp brightnessctl pamixer imv mpv jq socat wtype \
+              qrencode zbar inxi unzip xdg-terminal-exec xdg-desktop-portal-hyprland \
+              xdg-desktop-portal-gtk bluez-tools mise qt6-imageformats \
+              cmake ninja base-devel pkgconf
+
+            # 4. Build and install native ARM64 Folio file manager
+            cd /tmp/build-folio
+            cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+            cmake --build build -j"$(nproc)"
+            cmake --install build
+            cd /
+            rm -rf /tmp/build-folio
+
+            # 5. Clean pacman package cache to keep image compact
+            pacman -Scc --noconfirm || true
+          '
+
+          # 6. Deploy Omarchy v4.6.3 into /usr/share/omarchy
+          sudo rm -rf "$R/usr/share/omarchy"
+          sudo mv /tmp/omarchy-src "$R/usr/share/omarchy"
+          sudo chown -R root:root "$R/usr/share/omarchy"
+          printf 'export OMARCHY_PATH="/usr/share/omarchy"\n' | sudo tee "$R/etc/omarchy.conf" >/dev/null
+          printf 'export OMARCHY_PATH=/usr/share/omarchy\nexport PATH="$OMARCHY_PATH/bin:$PATH"\n' | sudo tee "$R/etc/profile.d/omarchy.sh" >/dev/null
+          sudo chmod 644 "$R/etc/omarchy.conf" "$R/etc/profile.d/omarchy.sh"
+          for f in "$R"/usr/share/omarchy/bin/*; do
+            name=$(basename "$f")
+            sudo ln -sf "/usr/share/omarchy/bin/$name" "$R/usr/bin/$name"
+          done
+
+          # Patch omarchy-system logout to support non-uwsm Hyprland sessions
+          sudo python3 - "$R/usr/share/omarchy/bin/omarchy-system" <<'PY'
+          import sys
+          p = sys.argv[1]
+          s = open(p).read()
+          old = "  logout) command=(uwsm stop) ;;"
+          new = '  logout) command=(bash -c "uwsm stop 2>/dev/null || hyprctl dispatch exit") ;;'
+          if old in s:
+              open(p, "w").write(s.replace(old, new, 1))
+          PY
+
+          # 7. Apply verified configs & fixes from 4xf00/elish-omarchy
+          E=/tmp/elish-omarchy
+          sudo install -Dm644 "$E/configs/sddm/10-elish.conf" "$R/etc/sddm.conf.d/10-elish.conf"
+          sudo install -Dm644 "$E/system/pam.d/omarchy-lock-password" "$R/etc/pam.d/omarchy-lock-password"
+          sudo install -Dm644 "$E/system/pam.d/omarchy-lock-fingerprint" "$R/etc/pam.d/omarchy-lock-fingerprint"
+          sudo install -Dm644 "$E/system/polkit-1/rules.d/49-elish-power.rules" "$R/etc/polkit-1/rules.d/49-elish-power.rules"
+          sudo install -Dm644 "$E/system/udev/rules.d/99-elish-hide-partitions.rules" "$R/etc/udev/rules.d/99-elish-hide-partitions.rules"
+          sudo install -Dm644 "$E/system/udev/rules.d/99-elish-keyboard.rules" "$R/etc/udev/rules.d/99-elish-keyboard.rules"
+          sudo install -Dm644 "$E/system/systemd/system/bt-agent.service" "$R/etc/systemd/system/bt-agent.service"
+          sudo install -Dm755 "$E/system/systemd/system-sleep/elish-keyboard-resume" "$R/usr/lib/systemd/system-sleep/elish-keyboard-resume"
+          sudo install -Dm755 "$E/scripts/elish-power-button" "$R/usr/local/bin/elish-power-button"
+          sudo install -Dm755 "$E/scripts/elish-rebind-keyboard" "$R/usr/local/bin/elish-rebind-keyboard"
+          sudo install -Dm755 "$E/scripts/extract-fp-firmware.sh" "$R/usr/local/bin/extract-fp-firmware.sh"
+
+          # Seed /home/elish/.config with Omarchy defaults + elish overrides
+          sudo mkdir -p "$R/home/elish/.config" "$R/home/elish/.local/state/omarchy" "$R/home/elish/.local/bin" "$R/home/elish/Projects"
+          for item in "$R"/usr/share/omarchy/config/*; do
+            name=$(basename "$item")
+            if [ "$name" = "wireplumber" ]; then continue; fi
+            sudo cp -rn "$item" "$R/home/elish/.config/"
+          done
+          sudo install -Dm644 "$E/configs/hypr/monitors.lua" "$R/home/elish/.config/hypr/monitors.lua"
+          sudo install -Dm644 "$E/configs/hypr/input.lua" "$R/home/elish/.config/hypr/input.lua"
+          sudo install -Dm644 "$E/configs/hypr/bindings.lua" "$R/home/elish/.config/hypr/bindings.lua"
+          sudo install -Dm644 "$E/configs/hypr/autostart.lua" "$R/home/elish/.config/hypr/autostart.lua"
+          sudo install -Dm644 "$E/configs/fcitx5/profile" "$R/home/elish/.config/fcitx5/profile"
+          sudo install -Dm644 "$E/configs/fcitx5/config" "$R/home/elish/.config/fcitx5/config"
+          sudo install -Dm644 "$E/configs/fcitx5/conf/classicui.conf" "$R/home/elish/.config/fcitx5/conf/classicui.conf"
+          sudo install -Dm644 "$E/NOTES.md" "$R/home/elish/Projects/NOTES.md"
+          printf '\n# Omarchy\nexport OMARCHY_PATH=/usr/share/omarchy\n[ -f "$OMARCHY_PATH/default/bash/rc" ] && source "$OMARCHY_PATH/default/bash/rc"\nexport PATH="$HOME/.local/bin:$PATH"\n' | sudo tee -a "$R/home/elish/.bashrc" >/dev/null
+          sudo chroot "$R" chown -R elish:elish /home/elish
+
+          # 8. Enable SDDM & bt-agent, refresh desktop db, set Folio default
+          sudo chroot "$R" systemctl enable sddm.service bt-agent.service
+          sudo chroot "$R" update-desktop-database /usr/share/applications/ || true
+          sudo chroot "$R" su - elish -c "xdg-mime default folio.desktop inode/directory" || true
+          sudo chroot "$R" sh -c 'grep -q DSI-1 /usr/share/sddm/scripts/Xsetup 2>/dev/null || echo "xrandr --output DSI-1 --rotate right 2>/dev/null || true" >> /usr/share/sddm/scripts/Xsetup'
+
+          # Unmount chroot cleanly
+          sudo umount -l "$R/run" "$R/dev" "$R/sys" "$R/proc" || true
+          trap - EXIT
+
+      - name: Build flashable F2FS image
+        env:
+          F2FS_SIZE: ${{ inputs.f2fs_size }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/omarchy
+          IMG="out/omarchy/linux-omarchy-rootfs-f2fs.img"
+          truncate -s "$F2FS_SIZE" "$IMG"
+          mkfs.f2fs -f -l elish_root -O extra_attr,inode_checksum,sb_checksum,flexible_inline_xattr "$IMG"
+          mkdir -p /mnt/omarchy-f2fs
+          sudo mount -o loop "$IMG" /mnt/omarchy-f2fs
+          sudo cp -a /tmp/omarchy-root/. /mnt/omarchy-f2fs/
+          sync
+          sudo umount /mnt/omarchy-f2fs
+          sudo rmdir /mnt/omarchy-f2fs
+          sudo rm -rf /tmp/omarchy-root
+          fsck.f2fs -f "$IMG" || true
+          (cd out/omarchy && sha256sum linux-omarchy-rootfs-f2fs.img > linux-omarchy-rootfs-f2fs.img.sha256)
+          zstd -T0 -6 --rm "$IMG" -o "${IMG}.zst"
+          ls -lh out/omarchy/
+
+      - name: Upload Omarchy flashable rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: elish-omarchy-rootfs-${{ inputs.output_date }}
+          path: out/omarchy/*
+          retention-days: 30
