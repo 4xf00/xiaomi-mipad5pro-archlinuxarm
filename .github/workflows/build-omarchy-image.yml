@@ -30,9 +30,9 @@ on:
         default: "v4.6.3"
         type: string
       f2fs_size:
-        description: "F2FS root image size in bytes (default 8 GiB; expands on first boot)"
+        description: "F2FS root image size in bytes (default 12 GiB; expands on first boot)"
         required: false
-        default: "8589934592"
+        default: "12884901888"
         type: string
 
 permissions:
