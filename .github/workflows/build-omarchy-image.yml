@@ -113,8 +113,10 @@ jobs:
           trap cleanup EXIT
 
           sudo chroot "$R" /usr/bin/bash -euxo pipefail -c '
-            # 1. Sync drzee repositories (NEVER install archlinuxarm-keyring)
-            pacman -Sy --noconfirm
+            # 1. Use a temporary pacman config with SigLevel=Never because /etc/pacman.d/gnupg
+            #    is intentionally initialized on first boot. The shipped /etc/pacman.conf stays untouched.
+            sed "s/^SigLevel.*/SigLevel = Never/" /etc/pacman.conf > /tmp/pacman-chroot.conf
+            pacman --config /tmp/pacman-chroot.conf -Sy --noconfirm
 
             # 2. Remove GNOME / GDM / ibus / Nautilus bloat (keep shared libs & keyring)
             for p in baobab decibels gnome-backgrounds gnome-calculator gnome-calendar \
@@ -133,7 +135,7 @@ jobs:
             done
 
             # 3. Install SDDM, Omarchy core, Chinese IME, and desktop apps
-            pacman -S --needed --noconfirm \
+            pacman --config /tmp/pacman-chroot.conf -S --needed --noconfirm \
               sddm qt5-declarative qt5-quickcontrols2 xorg-xrandr \
               hyprland quickshell foot ghostty chromium neovim evince xournalpp lazygit \
               hyprpicker hyprsunset uwsm gum fzf ripgrep fd bat eza zoxide starship btop fastfetch \
@@ -150,7 +152,7 @@ jobs:
             cmake --build build -j"$(nproc)"
             cmake --install build
             cd /
-            rm -rf /tmp/build-folio
+            rm -rf /tmp/build-folio /tmp/pacman-chroot.conf
 
             # 5. Clean pacman package cache to keep image compact
             pacman -Scc --noconfirm || true
