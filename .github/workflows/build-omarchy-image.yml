@@ -113,12 +113,14 @@ jobs:
           trap cleanup EXIT
 
           sudo chroot "$R" /usr/bin/bash -euxo pipefail -c '
-            # 1. Use a temporary pacman config with SigLevel=Never because /etc/pacman.d/gnupg
-            #    is intentionally initialized on first boot. The shipped /etc/pacman.conf stays untouched.
-            sed "s/^SigLevel.*/SigLevel = Never/" /etc/pacman.conf > /tmp/pacman-chroot.conf
+            # 1. Use a temporary pacman config with SigLevel=Never (gnupg is initialized on
+            #    first boot) and CheckSpace disabled (no mtab mount entry inside chroot).
+            #    The shipped /etc/pacman.conf stays untouched.
+            sed -e "s/^SigLevel.*/SigLevel = Never/" -e "s/^CheckSpace/#CheckSpace/" /etc/pacman.conf > /tmp/pacman-chroot.conf
             pacman --config /tmp/pacman-chroot.conf -Sy --noconfirm
 
-            # 2. Remove GNOME / GDM / ibus / Nautilus bloat (keep shared libs & keyring)
+            # 2. Remove GNOME / GDM / ibus / Nautilus bloat in one transaction (keep shared libs & keyring)
+            TO_REMOVE=""
             for p in baobab decibels gnome-backgrounds gnome-calculator gnome-calendar \
                      gnome-characters gnome-clocks gnome-connections gnome-console \
                      gnome-contacts gnome-font-viewer gnome-logs gnome-maps \
@@ -130,9 +132,12 @@ jobs:
                      gnome-bluetooth-3.0 gnome-keybindings xdg-desktop-portal-gnome \
                      nautilus; do
               if pacman -Qi "$p" >/dev/null 2>&1; then
-                pacman -Rns --noconfirm "$p" || true
+                TO_REMOVE="$TO_REMOVE $p"
               fi
             done
+            if [ -n "$TO_REMOVE" ]; then
+              pacman -Rns --noconfirm $TO_REMOVE || true
+            fi
 
             # 3. Install SDDM, Omarchy core, Chinese IME, and desktop apps
             pacman --config /tmp/pacman-chroot.conf -S --needed --noconfirm \
