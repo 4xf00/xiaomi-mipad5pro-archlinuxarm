@@ -237,7 +237,7 @@ jobs:
           IMG="out/omarchy/linux-omarchy-rootfs-f2fs.img"
           truncate -s "$F2FS_SIZE" "$IMG"
           mkfs.f2fs -f -l elish_root -O extra_attr,inode_checksum,sb_checksum,flexible_inline_xattr "$IMG"
-          mkdir -p /mnt/omarchy-f2fs
+          sudo mkdir -p /mnt/omarchy-f2fs
           sudo mount -o loop "$IMG" /mnt/omarchy-f2fs
           sudo cp -a /tmp/omarchy-root/. /mnt/omarchy-f2fs/
           sync
