@@ -61,29 +61,26 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             zstd tar f2fs-tools e2fsprogs util-linux git curl ca-certificates jq
 
-      - name: Download source boot & rootfs artifacts
+      - name: Download source rootfs artifact
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           OUTPUT_DATE: ${{ inputs.output_date }}
         run: |
           set -euo pipefail
-          mkdir -p "src-artifacts"
+          mkdir -p "src-artifacts/rootfs"
           gh run download "$SOURCE_RUN_ID" -R "${{ github.repository }}" \
-            -n "elish-flashable-boot-$OUTPUT_DATE" -D "src-artifacts"
-          gh run download "$SOURCE_RUN_ID" -R "${{ github.repository }}" \
-            -n "elish-flashable-rootfs-$OUTPUT_DATE" -D "src-artifacts"
-          ls -lh src-artifacts/boot src-artifacts/gnome-rootfs
+            -n "elish-flashable-rootfs-$OUTPUT_DATE" -D "src-artifacts/rootfs"
+          ls -lh src-artifacts/rootfs/gnome-rootfs
 
       - name: Extract rootfs tarball
         run: |
           set -euo pipefail
           mkdir -p /tmp/omarchy-root
           tar --numeric-owner --xattrs --acls -I zstd -xf \
-            src-artifacts/gnome-rootfs/ArchLinux-aarch64-elish-gnome-rootfs.tar.zst \
+            src-artifacts/rootfs/gnome-rootfs/ArchLinux-aarch64-elish-gnome-rootfs.tar.zst \
             -C /tmp/omarchy-root
-          rm -f src-artifacts/gnome-rootfs/ArchLinux-aarch64-elish-gnome-rootfs.tar.zst \
-                src-artifacts/gnome-rootfs/linux-rootfs-f2fs.img.zst
+          rm -rf src-artifacts
           df -h /
 
       - name: Fetch Omarchy, Folio, and elish-omarchy configs
